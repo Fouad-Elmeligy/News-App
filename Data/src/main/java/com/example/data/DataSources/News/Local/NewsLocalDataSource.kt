@@ -1,21 +1,22 @@
 package com.example.data.DataSources.News.Local
 
+import com.example.data.DataSources.News.NewsLocalDataSource
 import com.example.data.Local.DataBase.NewsAppDataBase
 import com.example.data.Mapper.News.toEntity
 import com.example.data.Mapper.News.toModel
 import com.example.domain.Entities.News.SourcesItemEntity
-import com.example.domain.Repositories.News.NewsLocalDataSource
 import com.example.domain.Utils.Base.Resource
-class NewsLocalDataSourceImpl (private val roomDatabase: NewsAppDataBase): NewsLocalDataSource {
+
+class NewsLocalDataSourceImpl(private val roomDatabase: NewsAppDataBase) : NewsLocalDataSource {
 
     override suspend fun getSources(categoryId: String): Resource<List<SourcesItemEntity>> {
-       return try {
+        return try {
             val sources = roomDatabase.getSourcesDao().getSavedSources(categoryId).map {
                 it.toEntity()
             }
-           Resource.Success(sources)
+            Resource.Success(sources)
         } catch (e: Exception) {
-             Resource.Error(e.message ?: "Some thing went wrong")
+            Resource.Error(e.message ?: "Something went wrong")
         }
     }
 
@@ -23,9 +24,9 @@ class NewsLocalDataSourceImpl (private val roomDatabase: NewsAppDataBase): NewsL
         return try {
             val sourcesModels = source.map { it.toModel() }
             roomDatabase.getSourcesDao().saveSources(sources = sourcesModels)
-             Resource.Success(Unit)
+            Resource.Success(Unit)
         } catch (e: Exception) {
-             Resource.Error(e.message ?: "some thing went wrong")
+            Resource.Error(e.message ?: "Something went wrong")
         }
     }
 }
