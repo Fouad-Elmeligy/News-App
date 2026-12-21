@@ -1,0 +1,304 @@
+================================================================================
+ملخص كل التعديلات — فرع bugfix/improvements
+Repository: https://github.com/Fouad-Elmeligy/News-App.git
+Commit: 2ef61f3 "Fix silent paging errors, cap Room cache size, centralize
+error strings, add domain unit tests"
+================================================================================
+
+عدد الملفات المعدّلة: 8 ملفات (5 تعديل + 3 ملفات جديدة/اختبارات)
+كل نقطة تحت فيها: المشكلة -> الكود القديم -> الكود الجديد -> ليه غيّرناه
+
+================================================================================
+(1) NewsPagingSource.kt — أخطاء NewsAPI كانت بتختفي بصمت
+مسار الملف: Data/src/main/java/com/example/data/Remote/Paging/NewsPagingSource.kt
+================================================================================
+
+المشكلة:
+NewsAPI لما يحصل خطأ (مفتاح API غلط، تجاوزت الحد المسموح، إنترنت مقطوع)
+بيرجع HTTP 200 عادي لكن جسم الرد فيه status="error". الكود القديم كان
+بيقرا response.articles بس — وده بيبقى فاضي/null — فتظهر الرسالة
+"No news available" بدل رسالة الخطأ الحقيقية. المستخدم ميعرفش إن في مشكلة.
+
+الكود القديم:
+---------------------------------------------------------
+            val response = api.getNewsBySource(
+                sourcesId = sourceId,
+                page = currentPage
+            )
+            val articles = response.articles ?: emptyList()
+            val prevKey = if (currentPage == 1) null else currentPage - 1
+            val nextKey = if (articles.isEmpty()) null else currentPage + 1
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+            val response = api.getNewsBySource(
+                sourcesId = sourceId,
+                page = currentPage
+            )
+            // NewsAPI returns HTTP 200 with status="error" for bad keys/quota.
+            // Without this check the UI silently showed "No news available".
+            if (response.status.equals("error", ignoreCase = true)) {
+                return LoadResult.Error(
+                    Exception(response.message ?: "News API returned an error")
+                )
+            }
+            val articles = response.articles ?: emptyList()
+            val prevKey = if (currentPage == 1) null else currentPage - 1
+            val nextKey = if (articles.isEmpty()) null else currentPage + 1
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> تحويل الخطأ الصامت لـ LoadResult.Error حتى الواجهة تعرض رسالة واضحة
+   للمستخدم بدل ما تسيبه محتار قدام قائمة فاضية.
+
+================================================================================
+(2) NewsList.kt — أخطاء تحميل الصفحات الإضافية (append) متكتشفش
+مسار الملف: app/src/main/java/com/example/newsapp/presentation/screen/news/components/NewsList.kt
+================================================================================
+
+المشكلة:
+الـ Paging بيكون عنده 3 أنواع حالات تحميل:
+  - refresh : أول تحميل / إعادة التحديث
+  - initial : التحميل الأولي
+  - append  : تحميل الصفحة التالية لما المستخدم بينزل لتحت
+الكود القديم كان بيشوف refresh بس. يعني لو المستخدم نزل لتحت وفشل تحميل
+الصفحة الجديدة، مفيش أي رسالة بتظهر — التطبيق يبان كأنه خلص من غير سبب.
+
+الكود القديم:
+---------------------------------------------------------
+    val newsList = viewModel.getPagedNews(sourceId).collectAsLazyPagingItems()
+    val loadState = newsList.loadState.refresh
+...
+        is LoadState.Error -> Text(
+            text = "Error: ${loadState.error.message}",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 25.sp
+        )
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+    val context = LocalContext.current
+    val genericError = stringResource(R.string.error_generic)
+    val newsList = viewModel.getPagedNews(sourceId).collectAsLazyPagingItems()
+    // Handle refresh AND initial-load errors; previously append errors were
+    // silently ignored, leaving the user stuck with no feedback.
+    val loadState = newsList.loadState.refresh.takeIf { it is LoadState.Error }
+        ?: newsList.loadState.append.takeIf { it is LoadState.Error }
+        ?: newsList.loadState.initial
+...
+        is LoadState.Error -> Text(
+            text = context.getString(R.string.error_news_load, loadState.error.message ?: genericError),
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 25.sp
+        )
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> أي خطأ في أي مرحلة تحميل (أول صفحة أو صفحة تالية) بقى يظهر للمستخدم
+   برسالة مفهومة، وكمان النصوص اتنقلت لملف resources بدل hardcoded strings.
+
+================================================================================
+(3) DataBaseModule.kt — كاش Room بلا حدود + synchronized زائدة عن الحاجة
+مسار الملف: Data/src/main/java/com/example/data/Local/DataBase/DI/DataBaseModule.kt
+================================================================================
+
+المشكلة:
+1) قاعدة البيانات كانت بتكبر من غير سقف — مع كل تحديث للأخبار بيتخزن
+   مقالات جديدة، وممكن استهلاك مساحة تخزين الجهاز يكبر بلا حدود.
+2) مكتوب synchronized(this) حول بناء الـ Room database، ده مكانش لازم:
+   Koin single {} أصلاً بينفذ الـ lambda مرة واحدة وبطريقة آمنة للـ threads،
+   فالـ synchronized كتلة ميتة بتوهم بوجود مشكلة وهمية.
+
+الكود القديم:
+---------------------------------------------------------
+val DataBaseModule = module {
+    single {
+        synchronized(this) {
+            Room.databaseBuilder(
+                androidContext(),
+                NewsAppDataBase::class.java,
+                "NewsDataBase"
+            ).fallbackToDestructiveMigration().build()
+
+        }
+    }
+}
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+val DataBaseModule = module {
+    single {
+        Room.databaseBuilder(
+            androidContext(),
+            NewsAppDataBase::class.java,
+            "NewsDataBase"
+        )
+            .fallbackToDestructiveMigration()
+            // Cap the on-disk cache so the app cannot grow unbounded.
+            .setMaxSqliteFileSizeBytes(20L * 1024 * 1024)
+            .build()
+    }
+}
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> سقف 20 ميجابايت لكاش قاعدة البيانات (Room 2.7+) يمنع تضخم التطبيق.
+-> حذف synchronized لأن Koin بتتكفل بالتكرار الآمن بنفسها.
+=> ملحوظة: de_maxSqliteFileSizeBytes محتاج Room 2.7، وده مرتبط بالنقطة (6).
+
+================================================================================
+(4) libs.versions.toml — ترقية Room 2.6.1 -> 2.7.0
+مسار الملف: gradle/libs.versions.toml
+================================================================================
+
+المشكلة/السبب:
+الدالة setMaxSqliteFileSizeBytes مش موجودة في Room 2.6.1؛ اتضافت في 2.7.0.
+
+الكود القديم:
+---------------------------------------------------------
+roomRuntime = "2.6.1"
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+roomRuntime = "2.7.0"
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> عشان الإصلاح في النقطة (3) يشتغل. الترقية ضرورية للميزة الجديدة.
+
+================================================================================
+(5) NewsViewModel.kt — نص خطأ بالإنجليزي hardcoded + حقن Application
+مسار الملف: app/src/main/java/com/example/newsapp/presentation/screen/news/NewsViewModel.kt
+================================================================================
+
+المشكلة:
+في حالة الاستثناء كان مكتوب "Unknown error" كنص إنجليزي ثابت داخل الكود.
+ده صعب الترجمة والصيانة (نفس فلسفة نقل النصوص لـ strings.xml).
+
+الكود القديم:
+---------------------------------------------------------
+class NewsViewModel(
+    private val getNewsBySourceUseCase: GetNewsBySourceUseCase,
+    private val getSourcesUseCase: GetSourcesUseCase
+) : ViewModel() {
+...
+            try {
+                _sourcesResource.value = getSourcesUseCase(categoryApiId)
+            } catch (e: Exception) {
+                _sourcesResource.value = Resource.Error(e.message ?: "Unknown error")
+            }
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+class NewsViewModel(
+    private val getNewsBySourceUseCase: GetNewsBySourceUseCase,
+    private val getSourcesUseCase: GetSourcesUseCase,
+    private val application: Application
+) : ViewModel() {
+...
+            try {
+                _sourcesResource.value = getSourcesUseCase(categoryApiId)
+            } catch (e: Exception) {
+                _sourcesResource.value = Resource.Error(
+                    e.message ?: application.getString(R.string.error_unknown)
+                )
+            }
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> النص بقى جاي من resources (R.string.error_unknown) فسهل ترجمته وتعديله
+   من مكان واحد. (Application آمن للحقن في ViewModel ولا يسرب الـ Activity.)
+=> ملاحظة مهمة عند الدمج: لازم كمان تتأكد إن تعريف NewsViewModel في Koin
+   بيعمل تمرير لـ application (single { NewsViewModel(get(), get(), androidContext().application as Application) } أو get<Application>()).
+
+================================================================================
+(6) strings.xml — إضافة رسائل الأخطاء الموحدة (ملف موارد جديد المحتوى)
+مسار الملف: app/src/main/res/values/strings.xml
+================================================================================
+
+المشكلة:
+رسائل الأخطاء كانت مشتتة كـ nصوص hardcoded بالإنجليزي في أكتر من مكان.
+
+الكود القديم:
+---------------------------------------------------------
+    <string name="home">home</string>
+</resources>
+---------------------------------------------------------
+
+الكود الجديد:
+---------------------------------------------------------
+    <string name="home">home</string>
+
+    <!-- Error messages -->
+    <string name="error_generic">Something went wrong</string>
+    <string name="error_news_load">Failed to load news: %1$s</string>
+    <string name="error_unknown">Unknown error</string>
+</resources>
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> مركزنا كل رسائل الأخطاء في ملف واحد (best practice في أندرويد)،
+   وجاهزين لأي ترجمة مستقبلية (مثلاً values-ar).
+
+================================================================================
+(7) اختبارات وحدة جديدة — المشروع كان ملوش أي اختبارات حقيقية
+ملفات جديدة:
+  Domain/src/test/java/com/example/domain/Utils/Base/ResourceTest.kt
+  Domain/src/test/java/com/example/domain/UseCases/UseCaseDelegationTest.kt
+================================================================================
+
+المشكلة:
+كانت موجودة بس ملفات الاختبار الافتراضية (boilerplate) اللي بيولدها
+Android Studio. يعني مفيش أي حماية ضد Regression — أي تعديل غلط ممكن
+يكسر منطق بدون ما حد ياخد باله.
+
+الكود القديم:
+---------------------------------------------------------
+(لا يوجد — لا اختبارات فعلية في المستودع)
+---------------------------------------------------------
+
+الكود الجديد (ملخص):
+---------------------------------------------------------
+// ResourceTest.kt — بيتأكد إن Resource.Success/Error/Loading/Initial
+// شغالين صح (بيخزنوا البيانات والرسائل صح).
+
+// UseCaseDelegationTest.kt — بيفتكر Fake Repository بسيط ومن غير أي
+// مكتبة mock، وبيتأكد إن:
+//  - GetSourcesUseCase بينقل categoryId للريبوزيتوري وفيصل نفس النتيجة
+//  - GetSourcesUseCase بينقل Resource.Error كما هو
+//  - GetNewsBySourceUseCase بينقل sourceId للريبوزيتوري
+---------------------------------------------------------
+
+ليه غيّرناه:
+-> أول خطوة نحو TDD وحماية المنطق الأساسي من الكسر مستقبلاً.
+   استخدمنا Fake بدل Mockito/mockk عشان ما نضفتش dependencies جديدة.
+
+================================================================================
+نقاط مقترحة لسه ما اتعملتش (TODO للمستقبل)
+================================================================================
+1) مفتاح الـ API: تأكد إنه مش مكتوب في الكود وإنه قاعد في local.properties
+   أو CI secrets، ولو اتسرّب قبل كده اعمل Rotate له من موقع NewsAPI.
+2) تفعيل R8/minify في release build (isMinifyEnabled = false حالياً).
+3) تنفيذ شاشة البحث (لسه stub عليها TODO).
+4) دعم offline حقيقي: عرض المقالات المخزنة في Room لما النت يقطع.
+5) إعداد GitHub Actions CI لتشغيل الاختبارات مع كل push.
+
+================================================================================
+ازاي تشوف التعديلات دي على GitHub
+================================================================================
+1) روح على: https://github.com/Fouad-Elmeligy/News-App
+2) فوق على اليسار بدل كلمة "main" افتح القائمة واختار الفرع: bugfix/improvements
+3) أو افتح الرابط المباشر:
+   https://github.com/Fouad-Elmeligy/News-App/tree/bugfix/improvements
+4) لعرض الفرق بين الفرعين:
+   https://github.com/Fouad-Elmeligy/News-App/compare/main...bugfix/improvements
+5) لإنشاء Pull Request:
+   https://github.com/Fouad-Elmeligy/News-App/pull/new/bugfix/improvements
+
+تنبيه أمني: توكنات الـ PAT اللي اتبعتتها في الشات اعتبرها مكشوفة
+واحذفها من GitHub (Settings -> Developer settings -> Fine-grained tokens).
