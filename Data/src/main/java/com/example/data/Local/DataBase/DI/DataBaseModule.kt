@@ -8,13 +8,14 @@ import org.koin.dsl.module
 
 val DataBaseModule = module {
     single {
-        synchronized(this) {
-            Room.databaseBuilder(
-                androidContext(),
-                NewsAppDataBase::class.java,
-                "NewsDataBase"
-            ).fallbackToDestructiveMigration().build()
-
-        }
+        Room.databaseBuilder(
+            androidContext(),
+            NewsAppDataBase::class.java,
+            "NewsDataBase"
+        )
+            .fallbackToDestructiveMigration()
+            // Cap the on-disk cache so the app cannot grow unbounded.
+            .setMaxSqliteFileSizeBytes(20L * 1024 * 1024)
+            .build()
     }
 }

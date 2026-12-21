@@ -12,7 +12,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.newsapp.R
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -25,8 +28,14 @@ fun NewsList(
 ) {
     // NewsScreen guarantees sourceId is not blank; getPagedNews reuses one
     // cached flow per source, so LazyPagingItems stays stable across recompositions.
+    val context = LocalContext.current
+    val genericError = stringResource(R.string.error_generic)
     val newsList = viewModel.getPagedNews(sourceId).collectAsLazyPagingItems()
-    val loadState = newsList.loadState.refresh
+    // Handle refresh AND initial-load errors; previously append errors were
+    // silently ignored, leaving the user stuck with no feedback.
+    val loadState = newsList.loadState.refresh.takeIf { it is LoadState.Error }
+        ?: newsList.loadState.append.takeIf { it is LoadState.Error }
+        ?: newsList.loadState.initial
 
     when (loadState) {
         is LoadState.Loading -> Column(
@@ -44,7 +53,7 @@ fun NewsList(
         }
 
         is LoadState.Error -> Text(
-            text = "Error: ${loadState.error.message}",
+            text = context.getString(R.string.error_news_load, loadState.error.message ?: genericError),
             color = MaterialTheme.colorScheme.onBackground,
             fontSize = 25.sp
         )
